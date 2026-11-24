@@ -61,7 +61,7 @@ namespace ScopeHandjob
 
         private static void Shake(Player p, ShakeMoment moment)
         {
-            if (Settings.ShakeStrength.Value <= 0f || p == null) return;
+            if (remote || Settings.ShakeStrength.Value <= 0f || p == null) return; // another player's gun: not shaken here
             var springs = p.ProceduralWeaponAnimation != null ? p.ProceduralWeaponAnimation.HandsContainer : null;
             if (springs == null || springs.HandsRotation == null) return;
             float hand = side == HandSide.Left ? 1f : -1f; // roll / turn towards the side the hand works on

@@ -93,6 +93,8 @@ namespace ScopeHandjob
         {
             if (!Settings.Active) return raw;
             DropStale();
+            PreemptRemote();
+            if (!Mathf.Approximately(raw, 0f) && StrayModifierHeld(handler)) return 0f; // Alt + wheel etc.: not a zoom
 
             // Stance Overhaul Short Stock (not aiming): lower the gun first, the input waits for that.
             if (replayHandler == handler && phase == Phase.Idle && !Mathf.Approximately(replayZoom, 0f))
@@ -140,6 +142,7 @@ namespace ScopeHandjob
                 if (t == null || !Begin(p, fc, t)) return raw;
                 wheelMove = true; // gun shake at the hand's four moments
                 zoomHandler = handler;
+                FikaLink.SendWheelPulse?.Invoke(p, owner); // other players see the arm go to the knob
                 Log($"zoom input {raw:0.###} on {t.Name}: hand reaching");
             }
             else if (phase == Phase.Return && !Mathf.Approximately(raw, 0f))
@@ -176,6 +179,7 @@ namespace ScopeHandjob
             Player p = HandsOwner(fc);
             if (p == null || !p.IsYourPlayer) return true;
             DropStale();
+            PreemptRemote();
 
             // Option: the key only works while aiming. The mod's own replays (a press made while aiming) still go through.
             if (Settings.ModeKeyOnlyAiming.Value && ownCalls == 0 && !fc.IsAiming)
@@ -386,6 +390,7 @@ namespace ScopeHandjob
                     lift = 0f;
                     if (target.Zoom != null) frozenFov = ZoomFov(target.Zoom);
                 }
+                FlushRemotePending();
                 pendingStates = null;
                 pendingZoom = 0f;
                 ClearQueuedPresses();
@@ -795,6 +800,7 @@ namespace ScopeHandjob
             ResetStrokes();
             leverReverse = false;
             player = p;
+            remote = !p.IsYourPlayer;
             controller = fc;
             target = t;
             side = wanted;
@@ -835,6 +841,7 @@ namespace ScopeHandjob
 
         private static void Stop()
         {
+            FlushRemotePending();
             EndSwing();
             if (player != null && side == HandSide.Left && rig != null && rig.IkTarget != null && LeftTarget(player) == rig.IkTarget)
             {
@@ -852,6 +859,7 @@ namespace ScopeHandjob
             zoomHandler = null;
             pendingStates = null;
             pendingZoom = 0f;
+            remote = false;
         }
 
         /// <summary>A move left over from a player that is gone or no longer updated (raid ended, died).</summary>
@@ -904,6 +912,7 @@ namespace ScopeHandjob
 
         private static Transform ViewTransform(Player p)
         {
+            if (!p.IsYourPlayer) return p.gameObject.transform; // another player: no camera of ours, its own body orients the pose
             if (CameraManager.Exist && CameraManager.Instance.Camera != null) return CameraManager.Instance.Camera.transform;
             return Camera.main != null ? Camera.main.transform : p.gameObject.transform;
         }

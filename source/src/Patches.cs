@@ -45,12 +45,27 @@ namespace ScopeHandjob
 
         private static bool SetScopeModePrefix(Player.FirearmController __instance, ScopeState[] scopeStates)
         {
+            // Fika's own controller overrides SetScopeMode and sends its packet before this base method runs:
+            // there the mod hooks the override instead (FikaBridge), so this base hook stays out of the way.
+            if (FikaLink.IsFikaLocal != null && FikaLink.IsFikaLocal(__instance)) return true;
+            return InterceptLocal(__instance, scopeStates);
+        }
+
+        /// <summary>Also the prefix on Fika's SetScopeMode override: false = held, and Fika sends nothing yet.</summary>
+        internal static bool InterceptLocal(Player.FirearmController __instance, ScopeState[] scopeStates)
+        {
             bool go = HandDriver.InterceptMode(__instance, scopeStates);
             if (go) HandDriver.BeginModeRequest(__instance, scopeStates); // which sights this change really switches
             return go;
         }
 
-        private static void SetScopeModePostfix()
+        /// <summary>Prefix on the observed (other player's) controller: the change waits for that player's hand.</summary>
+        internal static bool InterceptObserved(Player.FirearmController __instance, ScopeState[] scopeStates)
+        {
+            return HandDriver.InterceptRemote(__instance, scopeStates);
+        }
+
+        internal static void SetScopeModePostfix()
         {
             HandDriver.EndModeRequest();
         }

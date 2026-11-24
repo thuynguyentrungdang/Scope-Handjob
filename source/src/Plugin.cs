@@ -6,6 +6,7 @@ using HarmonyLib;
 namespace ScopeHandjob
 {
     [BepInPlugin(Guid, Name, Version)]
+    [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)] // loads after Fika, if there
     public sealed class Plugin : BaseUnityPlugin
     {
         // Public release "Scope Handjob": left hand only, no pose editor / tuning tools, the poses built in.
@@ -22,7 +23,11 @@ namespace ScopeHandjob
             Settings.Bind(Config);
             try
             {
-                Patches.Install(new Harmony(Guid));
+                var harmony = new Harmony(Guid);
+                Patches.Install(harmony);
+#if FIKA
+                if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.fika.core")) InstallFika(harmony);
+#endif
                 Log.LogInfo(LogTag + " " + Version + " ready, " + PoseStore.Count + " scope poses");
             }
             catch (Exception error)
@@ -31,8 +36,29 @@ namespace ScopeHandjob
             }
         }
 
+#if FIKA
+        // Own method, never inlined: Fika.Core is only loaded when this runs (Fika installed).
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void InstallFika(Harmony harmony)
+        {
+            try
+            {
+                FikaBridge.Install(harmony);
+                Log.LogInfo(LogTag + " Fika found: other players see your hand, and you see theirs");
+            }
+            catch (Exception error)
+            {
+                Log.LogError(LogTag + " Fika sync not active, the hand stays local: " + error.Message);
+            }
+        }
+#endif
+
         private void Start() => Settings.FindDevBuild(); // every plugin has loaded by now
 
-        private void Update() => StanceSupport.Tick();
+        private void Update()
+        {
+            StanceSupport.Tick();
+            HandDriver.RemoteWatchdog();
+        }
     }
 }

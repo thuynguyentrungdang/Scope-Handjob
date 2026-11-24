@@ -23,12 +23,21 @@
     <Compile Include="src\*.cs" />
     <EmbeddedResource Include="poses.json" LogicalName="ScopeHandjob.poses.json" />
   </ItemGroup>
+  <!-- Fika sync (other players see the hand): built in only when Fika.Core is in the game folder this is built against. -->
+  <PropertyGroup Condition="Exists('$(BepInExDir)\plugins\Fika\Fika.Core.dll')">
+    <DefineConstants>$(DefineConstants);FIKA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(BepInExDir)\plugins\Fika\Fika.Core.dll')">
+    <Compile Include="src\Fika\*.cs" />
+    <Reference Include="Fika.Core" HintPath="$(BepInExDir)\plugins\Fika\Fika.Core.dll" Private="false" />
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="netstandard" HintPath="$(ManagedDir)\netstandard.dll" Private="false" />
     <Reference Include="BepInEx" HintPath="$(BepInExDir)\core\BepInEx.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(BepInExDir)\core\0Harmony.dll" Private="false" />
     <Reference Include="UnityEngine" HintPath="$(ManagedDir)\UnityEngine.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.InputLegacyModule" HintPath="$(ManagedDir)\UnityEngine.InputLegacyModule.dll" Private="false" />
     <Reference Include="Assembly-CSharp" HintPath="$(ManagedDir)\Assembly-CSharp.dll" Private="false" />
     <Reference Include="Newtonsoft.Json" HintPath="$(ManagedDir)\Newtonsoft.Json.dll" Private="false" />
     <Reference Include="Comfort" HintPath="$(ManagedDir)\Comfort.dll" Private="false" />

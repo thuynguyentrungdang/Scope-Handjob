@@ -86,6 +86,7 @@ namespace ScopeHandjob
         private static void SetupStrokes()
         {
             ResetStrokes();
+            if (remote) return; // another player's knob is never driven: only that hand moves
             ScopeZoomHandler z = target?.Zoom;
             if (target == null || target.Kind != PartKind.Knob || z == null || plan == null || !plan.FromPose) return;
             if (!waitForHand) return; // "Wait For Hand" off: the knob must not wait for anything
