@@ -21,24 +21,12 @@ namespace ScopeHandjob
     /// </summary>
     internal static class FikaBridge
     {
+        // The SetScopeMode hooks themselves are generic (Patches.InstallOverrides): every override in any mod gets the
+        // same decision, so Fika's own-player send and other players' held changes are covered without a Fika type.
         internal static void Install(Harmony harmony)
         {
-            Type[] args = { typeof(ScopeState[]) };
-            MethodBase local = AccessTools.Method(typeof(FikaClientFirearmController), nameof(FikaClientFirearmController.SetScopeMode), args);
-            MethodBase observed = AccessTools.Method(typeof(ObservedFirearmController), nameof(ObservedFirearmController.SetScopeMode), args);
-            if (local == null || observed == null) throw new MissingMethodException("Fika SetScopeMode not found (Fika changed?)");
-
-            harmony.Patch(local,
-                prefix: new HarmonyMethod(typeof(Patches), nameof(Patches.InterceptLocal)),
-                postfix: new HarmonyMethod(typeof(Patches), nameof(Patches.SetScopeModePostfix)));
-            harmony.Patch(observed, prefix: new HarmonyMethod(typeof(Patches), nameof(Patches.InterceptObserved)));
-
-            // Only now: the base hook steps aside for Fika's controller, which the override hook covers.
             FikaLink.SendWheelPulse = SendWheelPulse;
-            FikaLink.IsFikaLocal = IsFikaLocal;
         }
-
-        private static bool IsFikaLocal(Player.FirearmController fc) => fc is FikaClientFirearmController;
 
         private static void SendWheelPulse(Player p, SightModVisualControllers owner)
         {

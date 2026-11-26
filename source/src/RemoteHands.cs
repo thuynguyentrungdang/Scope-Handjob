@@ -10,8 +10,6 @@ namespace ScopeHandjob
     /// </summary>
     internal static class FikaLink
     {
-        /// <summary>Is this the local player's Fika controller (it sends its own scope packet)?</summary>
-        internal static Func<Player.FirearmController, bool> IsFikaLocal;
         /// <summary>Tells the other players this hand is going to the variable scope's knob (no state changes).</summary>
         internal static Action<Player, SightModVisualControllers> SendWheelPulse;
     }
