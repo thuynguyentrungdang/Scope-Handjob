@@ -116,9 +116,16 @@ namespace ScopeHandjob
         private static float replayZoom;
         private static float weight;          // 0 = normal grip, 1 = on the scope
         private static float lastStepTime;
+        private static bool gunTookHand;      // the game's own left-hand action began mid-move: quick return, no more presses
+        private const float QuickReturnTime = 0.15f;
         private static float holdTimer;
         private static float actProgress;     // lever / magnifier: 0..1
         private static bool waitForHand;
+        // Going home (1.2.1, a player report 2026-11-28: the hand cut through the gun coming back from a turned knob or a
+        // thrown lever / flipped magnifier; the way there was fine). The hand's turn on the part is eased back to the one it
+        // arrived at while it lifts off, so the rest of the way is the path it came in on. unwind: 0 = as turned, 1 = back.
+        private static bool unwindArmed, captureUnwind;
+        private static float unwindAngle, unwind;
 
         // Variable zoom
         private static ScopeZoomHandler zoomHandler;
@@ -156,6 +163,18 @@ namespace ScopeHandjob
         internal static float FilterZoom(ScopeZoomHandler handler, float raw)
         {
             if (!Settings.Active) return raw;
+            try
+            {
+                return FilterZoomCore(handler, raw);
+            }
+            finally
+            {
+                DropStartTicket(); // a waiting scroll whose turn came but did not start a move gives up its place
+            }
+        }
+
+        private static float FilterZoomCore(ScopeZoomHandler handler, float raw)
+        {
             DropStale();
             PreemptRemote();
             if (!Mathf.Approximately(raw, 0f) && StrayModifierHeld(handler)) return 0f; // Alt + wheel etc.: not a zoom
@@ -167,6 +186,8 @@ namespace ScopeHandjob
                 replayZoom = 0f;
                 replayHandler = null;
             }
+            // A scroll kept while the hand was busy (HandTurns): its turn has come.
+            raw += TakeWaitingZoom(handler);
             // Option: the wheel only zooms while aiming (another mod may use the wheel from the hip).
             if (Settings.WheelOnlyAiming.Value && !Mathf.Approximately(raw, 0f) && !AimingNow()) return 0f;
             if (!Mathf.Approximately(raw, 0f))
@@ -197,13 +218,17 @@ namespace ScopeHandjob
             if (!active)
             {
                 if (Mathf.Approximately(raw, 0f)) return raw;
-                if (phase != Phase.Idle) return raw;
                 if (!TryGetMainController(out Player p, out Player.FirearmController fc)) return raw;
+                // The hand busy with another move: this scroll waits for it, never zooms without the hand.
+                if (phase != Phase.Idle) return Settings.WaitForHand.Value ? WaitZoom(fc, handler, raw, $"busy with another move ({phase})") : raw;
                 EFT.Firearms firearms = FirearmsOf(fc);
                 SightModVisualControllers owner = ScopeTargets.OwnerOf(firearms, handler);
-                if (owner == null || !CanStart(p, fc)) return raw;
+                if (owner == null || !Alive(p)) return raw;
                 ScopeTarget t = ScopeTargets.ForKnob(handler, owner);
-                if (t == null || !Begin(p, fc, t)) return raw;
+                if (t == null || !HasHandFor(t)) return raw; // no hand for this knob at all: the vanilla zoom
+                if (!HandTurnNow(p, fc, out string why)) return Settings.WaitForHand.Value ? WaitZoom(fc, handler, raw, why) : raw;
+                if (!Begin(p, fc, t)) return raw;
+                TookHand("mouse wheel");
                 wheelMove = true; // gun shake at the hand's four moments
                 zoomHandler = handler;
                 FikaLink.SendWheelPulse?.Invoke(p, owner); // other players see the arm go to the knob
@@ -211,6 +236,9 @@ namespace ScopeHandjob
             }
             else if (phase == Phase.Return && !Mathf.Approximately(raw, 0f))
             {
+                // Someone waits for the hand: this scroll waits behind them instead of turning the hand back.
+                if (!NobodyBehind() && Settings.WaitForHand.Value)
+                    return TryGetMainController(out _, out Player.FirearmController gun) ? WaitZoom(gun, handler, raw, "others wait for the hand") : 0f;
                 phase = Phase.Reach; // more scrolling while the hand leaves: go back, from where it is
                 knobGrabbed = false;
                 if (!strokes) knobTwist = 0f; // strokes: keep the twist the hand has, so it does not jump
@@ -302,20 +330,23 @@ namespace ScopeHandjob
 
             // Player's pose on this knob, hand on it or on its way: the jump becomes one quick twist.
             if (strokes && controller == fc && target != null && target.Kind == PartKind.Knob)
-                return ModeKeyDuringStrokes(states);
+                return NobodyBehind() ? ModeKeyDuringStrokes(states) : WaitMode(fc, states, "others wait for the hand");
 
-            // Mode key on the variable scope the hand already holds: act now.
+            // Mode key on the variable scope the hand already holds: act now (unless someone waits for the hand first).
             if (phase == Phase.Hold && target != null && target.Kind == PartKind.Knob && controller == fc)
             {
+                if (!NobodyBehind()) return WaitMode(fc, states, "others wait for the hand");
                 holdTimer = 0f;
                 return true;
             }
             if (phase != Phase.Idle)
             {
                 // Pressed again while the hand works a lever / button / magnifier on this gun: the hand does it next.
-                if (controller == fc && target != null && target.Kind != PartKind.Knob && waitForHand) return QueuePress(fc, states);
-                Log($"mode key while the hand is busy with another move ({phase}): vanilla");
-                return true; // busy with another move: vanilla behaviour
+                if (controller == fc && target != null && target.Kind != PartKind.Knob && waitForHand && NobodyBehind()) return QueuePress(fc, states);
+                // Busy with another move (or someone waits for the hand first): this press waits its turn.
+                if (Settings.WaitForHand.Value) return WaitMode(fc, states, $"busy with another move ({phase})");
+                Log($"mode key while the hand is busy with another move ({phase}): vanilla (Wait For Hand off)");
+                return true;
             }
 
             EFT.Firearms firearms = FirearmsOf(fc);
@@ -325,18 +356,27 @@ namespace ScopeHandjob
                 if (vc == null || vc.SightMod == null) continue;
                 ScopeZoomHandler zoom = ScopeTargets.ZoomOf(vc);
                 if (!HandForMode(vc, state)) continue;
-                if (!CanStart(p, fc))
-                {
-                    Log($"mode change on {vc.name}: no hand now, {CannotStartReason(p, fc)}; vanilla");
-                    return true;
-                }
+                if (!Alive(p)) return true;
                 ScopeTarget t = ScopeTargets.ForMode(vc);
                 if (t == null)
                 {
                     Log($"mode change on {vc.name}: no knob / lever / magnifier found, vanilla");
                     return true;
                 }
+                if (!HasHandFor(t))
+                {
+                    Log($"mode change on {vc.name}: no pose for {t.Name}, vanilla");
+                    return true;
+                }
+                if (!HandTurnNow(p, fc, out string why))
+                {
+                    // The hand is busy (another Handjob mod, a door, a reload...): wait for it, never switch without it.
+                    if (Settings.WaitForHand.Value) return WaitMode(fc, states, why);
+                    Log($"mode change on {vc.name}: no hand now, {why}; vanilla (Wait For Hand off)");
+                    return true;
+                }
                 if (!Begin(p, fc, t)) return true;
+                TookHand("mode key");
 
                 zoomHandler = t.Kind == PartKind.Knob ? zoom : null;
                 keyMove = true; // gun shake: hand leaves the handguard, presses, comes back
@@ -447,15 +487,16 @@ namespace ScopeHandjob
 
         private static void Step(Player p, float distance2Camera)
         {
+            Phase before = phase;
             if (ShouldStop(p, out bool lostHand))
             {
-                if (lostHand || target == null || !target.Alive || plan == null || plan.Anchor == null) { Stop(); return; }
+                if (lostHand || target == null || !target.Alive || plan == null || plan.Anchor == null) { LetGoOfKnob(); Stop(); return; }
                 if (phase != Phase.Return) Log("interrupted: hand going back, held change dropped");
                 EndSwing();
                 if (strokes)
                 {
-                    // A quick twist already switched the mode: finish the knob at once; anything else just stops.
-                    if (fastTwist && target.Zoom != null) SetKnob(target.Zoom, fastFovTo);
+                    // A quick twist cut short stops where the knob is now: no hand, no more turning (user 2026-11-26).
+                    if (fastTwist && target.Zoom != null) SetKnob(target.Zoom, ZoomFov(target.Zoom));
                     fastTwist = fastPending = regrip = fastAfterRegrip = false;
                     lift = 0f;
                     if (target.Zoom != null) frozenFov = ZoomFov(target.Zoom);
@@ -477,7 +518,7 @@ namespace ScopeHandjob
                 case Phase.Hold:
                     holdTimer += dt;
                     if (strokes) StepStrokes(dt);
-                    if (holdTimer >= Settings.HoldTime.Value) phase = Phase.Return;
+                    if (holdTimer >= Settings.HoldTime.Value || HandOverNow()) phase = Phase.Return; // someone waits: go now
                     break;
                 case Phase.Act:
                     actProgress = Mathf.MoveTowards(actProgress, 1f, dt * Speed() / PressDuration());
@@ -496,7 +537,9 @@ namespace ScopeHandjob
                     if (actProgress >= 1f) phase = Phase.Return;
                     break;
                 case Phase.Return:
-                    weight = Mathf.MoveTowards(weight, 0f, dt / Mathf.Max(0.01f, Settings.ReturnTime.Value));
+                    // The game took the hand (reload, mag check): back within 0.15 s so its magazine does not float.
+                    float returnTime = gunTookHand ? Mathf.Min(Settings.ReturnTime.Value, QuickReturnTime) : Settings.ReturnTime.Value;
+                    weight = Mathf.MoveTowards(weight, 0f, dt / Mathf.Max(0.01f, returnTime));
                     if (weight <= 0f)
                     {
                         BackOnGripShake(p);
@@ -511,9 +554,17 @@ namespace ScopeHandjob
                     }
                     break;
             }
+            // The hand just left the knob (hold over, someone waiting, interrupted): the knob stops right here.
+            if (phase == Phase.Return && before != Phase.Return) LetGoOfKnob();
             // Lever scopes: the lens group inside turns, the picture goes dark / blurred, most at half way (mode change).
             LensDarken.Show(phase == Phase.Act && lensDarkens ? Mathf.Sin(Mathf.PI * Mathf.Clamp01(actProgress)) : 0f, target);
             WatchShake(p);
+            // Turned back between weight 0.9 (just lifted off) and 0.5 (the in-between point the reach came through). Also
+            // while reaching again after letting go, so the hand goes back onto the part the same way, with no jump.
+            // Knob: always by way of the posed twist, the first reach too (the zoom key's quick twist from high to low
+            // magnification arrived at the far twist limit and cut through the gun both ways; the posed twist is clean).
+            bool turnBack = (unwindArmed || target.Kind == PartKind.Knob) && Settings.TurnBack && (phase == Phase.Return || phase == Phase.Reach);
+            unwind = turnBack ? Ease(Mathf.InverseLerp(0.9f, 0.5f, weight)) : 0f;
 
             int index = side == HandSide.Right ? 1 : 0;
             BasePose(p, index, distance2Camera, out Vector3 basePos, out Quaternion baseRot);
@@ -546,7 +597,7 @@ namespace ScopeHandjob
             float e = Mathf.Clamp01(weight);
             Vector3 via = endPos + approach;
             bonePosition = e < 0.5f
-                ? Vector3.Lerp(basePos, via, Ease(e / 0.5f))
+                ? RoundTheGun(p, basePos, via, Ease(e / 0.5f)) // grip <-> in-between point: round the gun's side
                 : Vector3.Lerp(via, endPos, Ease((e - 0.5f) / 0.5f));
             boneRotation = Quaternion.Slerp(baseRot, endRot, Ease(Mathf.Min(1f, e * 1.4f)));
 
@@ -604,7 +655,7 @@ namespace ScopeHandjob
             {
                 case PartKind.Knob:
                     if (!strokes && knobGrabbed && phase == Phase.Hold) knobTwist = KnobAngle();
-                    turn = Quaternion.AngleAxis(Mathf.Clamp(knobTwist, plan.TwistMin, plan.TwistMax), plan.Axis);
+                    turn = Quaternion.AngleAxis(Unwound(Mathf.Clamp(knobTwist, plan.TwistMin, plan.TwistMax)), plan.Axis);
                     if (lift > 0f)
                     {
                         // Letting go to grip again: lift the hand off the knob a little on the way back.
@@ -626,23 +677,21 @@ namespace ScopeHandjob
                         float amount = plan.PushFromLever ? Mathf.Abs(plan.LeverAngle) : plan.LeverAngle;
                         // 3+ positions (Walther MRS, BOSS Xe): the hand pushes the lever's way each press (MRS: three one
                         // way, the last back) from the posed spot and comes back, a short push, not the lever's full turn.
-                        turn = SteppedLever
-                            ? Quaternion.AngleAxis(SteppedLeverAngle(actProgress), pushAxis)
-                            : Quaternion.AngleAxis(amount * throw01, pushAxis);
+                        turn = Quaternion.AngleAxis(Unwound(SteppedLever ? SteppedLeverAngle(actProgress) : amount * throw01), pushAxis);
                         pos = pivot + turn * (pos - pivot);
                         rot = turn * rot;
                         approach = turn * approach;
                         return;
                     }
-                    turn = Quaternion.AngleAxis(plan.LeverAngle * throw01, plan.Axis); // twist: about the scope's line (left / right)
+                    turn = Quaternion.AngleAxis(Unwound(plan.LeverAngle * throw01), plan.Axis); // twist: about the scope's line (left / right)
                     break;
                 case PartKind.Button when plan.Twists:
                     {
                         // Knob twist (MARS, Tasco): like the Vudu knob, about the chosen line (Button: Twist Axis); it stays
                         // turned until the next mode turns it back. Spring-back twist (SUSAT): out and back each press.
-                        float angle = SpringTwist
+                        float angle = Unwound(SpringTwist
                             ? SteppedLeverAngle(actProgress)
-                            : plan.ButtonTwist * (leverReverse ? 1f - Ease(actProgress) : Ease(actProgress));
+                            : plan.ButtonTwist * (leverReverse ? 1f - Ease(actProgress) : Ease(actProgress)));
                         Vector3 pivot = anchor.TransformPoint(plan.TwistPivotLocal);
                         turn = Quaternion.AngleAxis(angle, anchor.TransformDirection(plan.TwistAxisLocal).normalized);
                         pos = pivot + turn * (pos - pivot);
@@ -675,6 +724,7 @@ namespace ScopeHandjob
                             fingerTurning = plan.FlipMover;
                             return;
                         }
+                        hand = Unwound(hand);
                         plan.Flip.Pose(ref pos, ref rot, hand);
                         approach = plan.Flip.Rotation(hand) * approach;
                     }
@@ -685,8 +735,28 @@ namespace ScopeHandjob
             approach = turn * approach;
         }
 
+        /// <summary>The hand's turn on the part (degrees, or the magnifier's 0..1), eased back towards the one it arrived at
+        /// (knob: the posed twist) while going home and while reaching.</summary>
+        private static float Unwound(float now)
+        {
+            if (target.Kind == PartKind.Knob) return Mathf.Lerp(now, 0f, unwind); // knob: the posed twist
+            if (captureUnwind)
+            {
+                unwindAngle = now; // first frame on the part: where the hand arrived
+                captureUnwind = false;
+            }
+            return Mathf.Lerp(now, unwindAngle, unwind);
+        }
+
         private static void Arrive()
         {
+            if (!unwindArmed)
+            {
+                // First arrival this move: remember the hand's turn now (Unwound, this frame). Arriving again after letting go
+                // keeps the first one, so going home always ends on the path the reach came in on.
+                unwindArmed = true;
+                captureUnwind = true;
+            }
             if (target.Kind == PartKind.Knob)
             {
                 phase = Phase.Hold;
@@ -804,6 +874,7 @@ namespace ScopeHandjob
             {
                 controller.SetScopeMode(states);
                 Log("held mode change applied");
+                ForgetPatrolToggle(player);
                 PressShake(player); // the press itself jolts the gun
             }
             finally
@@ -888,12 +959,15 @@ namespace ScopeHandjob
         {
             ResetStrokes();
             leverReverse = false;
+            unwindArmed = captureUnwind = false;
+            unwind = unwindAngle = 0f;
             player = p;
             remote = !p.IsYourPlayer;
             controller = fc;
             target = t;
             side = wanted;
             waitForHand = Settings.WaitForHand.Value;
+            gunTookHand = false;
             weight = 0f;
             lastStepTime = Time.time;
             holdTimer = 0f;
@@ -961,6 +1035,8 @@ namespace ScopeHandjob
             ResetStrokes();
             ResetShake();
             ClearQueuedPresses();
+            LetGoOfHand(); // the next one waiting (this mod or another Handjob mod) may have the hand now
+            gunTookHand = false;
             phase = Phase.Idle;
             weight = 0f;
             target = null;
@@ -982,31 +1058,13 @@ namespace ScopeHandjob
             }
         }
 
-        private static bool CanStart(Player p, Player.FirearmController fc)
-        {
-            if (p.IsSprintEnabled || fc.IsInReloadOperation()) return false;
-            if (p.HealthController == null || !p.HealthController.IsAlive) return false;
-            if (Settings.HandToUse == HandSide.Left)
-            {
-                // Door, Stance Overhaul pistol patrol, ...: leave the hand to them, but only while they really drive it.
-                // Stance Overhaul's LeftHandAnimator never clears its target after the pistol patrol stance, it only fades
-                // ThirdIkWeight to 0, so a target left there with no weight is nobody's (user 2026-11-25: FN-57, then no
-                // hand on any scope).
-                GripPose current = LeftTarget(p);
-                if (current != null && (rig == null || current != rig.IkTarget) && ThirdIkWeight(p).Value > 0.01f && !Borrowable(current)) return false;
-            }
-            return true;
-        }
-
-        /// <summary>Why CanStart said no, for the log.</summary>
-        private static string CannotStartReason(Player p, Player.FirearmController fc)
-        {
-            if (p.IsSprintEnabled) return "sprinting";
-            if (fc.IsInReloadOperation()) return "reloading";
-            if (p.HealthController == null || !p.HealthController.IsAlive) return "not alive";
-            GripPose current = LeftTarget(p);
-            return "the left hand is in use by something else (" + (current != null ? current.name : "?") + ")";
-        }
+        /// <summary>
+        /// Pose editor / background grip search: alive and the hand free (HandTurns.HandFree). A door, Stance Overhaul's
+        /// pistol patrol...: the hand is theirs only while they really drive it. Stance Overhaul's LeftHandAnimator never
+        /// clears its target after the pistol patrol stance, it only fades ThirdIkWeight to 0, so a target left there with
+        /// no weight is nobody's (user 2026-11-25: FN-57, then no hand on any scope).
+        /// </summary>
+        private static bool CanStart(Player p, Player.FirearmController fc) => Alive(p) && HandFree(p, fc, out _);
 
         private static bool ShouldStop(Player p, out bool lostHand)
         {
@@ -1030,8 +1088,20 @@ namespace ScopeHandjob
             if (target == null || !target.Alive || controller == null || plan == null || plan.Anchor == null) return true;
             if (!ReferenceEquals(p.HandsController, controller)) return true;
             if (p.HealthController == null || !p.HealthController.IsAlive) return true;
-            return p.IsSprintEnabled || controller.IsInReloadOperation();
+            if (GunNeedsHand())
+            {
+                // The game's own left-hand action began mid-move (reload, mag / chamber check, malfunction...): it needs the
+                // hand now, so ours lets go quickly (user 2026-11-26: the magazine floated until the hand came back).
+                if (!gunTookHand) Log($"the gun needs the left hand ({controller.CurrentOperation?.GetType().Name}): hand going back quickly");
+                gunTookHand = true;
+                return true;
+            }
+            return p.IsSprintEnabled;
         }
+
+        /// <summary>The gun is reloading or doing something else with the left hand (anything but idle / firing).</summary>
+        private static bool GunNeedsHand() =>
+            controller != null && (controller.IsInReloadOperation() || !FreeOperation(controller.CurrentOperation));
 
         private static bool TryGetMainController(out Player p, out Player.FirearmController fc)
         {
