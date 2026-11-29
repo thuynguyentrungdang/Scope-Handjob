@@ -243,6 +243,8 @@ namespace ScopeHandjob
                 knobGrabbed = false;
                 if (!strokes) knobTwist = 0f; // strokes: keep the twist the hand has, so it does not jump
             }
+            // A scroll for the knob the hand is on (or going to): Hardcore Mode off, it starts holding the ring.
+            if (!Mathf.Approximately(raw, 0f) && phase != Phase.Idle) OnScrollDuringMove(handler);
 
             if (phase == Phase.Reach)
             {
@@ -505,6 +507,7 @@ namespace ScopeHandjob
                 pendingStates = null;
                 pendingZoom = 0f;
                 ClearQueuedPresses();
+                GripInterrupted();
                 phase = Phase.Return;
             }
 
@@ -518,7 +521,8 @@ namespace ScopeHandjob
                 case Phase.Hold:
                     holdTimer += dt;
                     if (strokes) StepStrokes(dt);
-                    if (holdTimer >= Settings.HoldTime.Value || HandOverNow()) phase = Phase.Return; // someone waits: go now
+                    if (KnobHold()) break; // on a zoom ring: when to let go (timer, aim, release key, someone waiting)
+                    if (holdTimer >= Settings.HoldSeconds || HandOverNow()) phase = Phase.Return; // someone waits: go now
                     break;
                 case Phase.Act:
                     actProgress = Mathf.MoveTowards(actProgress, 1f, dt * Speed() / PressDuration());
@@ -538,6 +542,7 @@ namespace ScopeHandjob
                     break;
                 case Phase.Return:
                     // The game took the hand (reload, mag check): back within 0.15 s so its magazine does not float.
+                    // (Dev build: those commands wait for the hand instead, so this is only for actions started otherwise.)
                     float returnTime = gunTookHand ? Mathf.Min(Settings.ReturnTime.Value, QuickReturnTime) : Settings.ReturnTime.Value;
                     weight = Mathf.MoveTowards(weight, 0f, dt / Mathf.Max(0.01f, returnTime));
                     if (weight <= 0f)
@@ -606,6 +611,7 @@ namespace ScopeHandjob
                 rig.IkTarget.transform.SetPositionAndRotation(bonePosition, boneRotation);
                 LeftTarget(p) = rig.IkTarget;
                 ThirdIkWeight(p).Value = 1f; // the path above already starts at the normal grip
+                wroteTarget = true; // from now on any other target put there means the game took the hand (door...)
             }
         }
 
@@ -766,6 +772,7 @@ namespace ScopeHandjob
                 {
                     // The hand arrived at its twist (the pose, or the start of a quick twist): this is where the stroke begins.
                     NewStroke(target.Zoom);
+                    AfterKnobArrive(); // holding the ring: the wrist to where the whole-range turn wants it
                     if (fastPending) StartFastTwist();
                     return;
                 }
@@ -961,6 +968,7 @@ namespace ScopeHandjob
             leverReverse = false;
             unwindArmed = captureUnwind = false;
             unwind = unwindAngle = 0f;
+            ResetGrip();
             player = p;
             remote = !p.IsYourPlayer;
             controller = fc;
@@ -1032,6 +1040,7 @@ namespace ScopeHandjob
             }
             borrowedHand = null;
             rig?.ReleaseFingers();
+            ResetGrip();
             ResetStrokes();
             ResetShake();
             ClearQueuedPresses();
@@ -1082,7 +1091,15 @@ namespace ScopeHandjob
                     borrowedHand = current;
                     Log("left hand borrowed from Stance Overhaul's patrol stance: reaching from there");
                 }
-                else if (current != null && current != rig.IkTarget && current != borrowedHand && ThirdIkWeight(p).Value > 0.01f) { lostHand = true; return true; }
+                // Our target was in place and something put its own (a door handle...), even before its weight blends in:
+                // the hand is the game's now.
+                else if (current != null && current != rig.IkTarget && current != borrowedHand &&
+                         (ThirdIkWeight(p).Value > 0.01f || (wroteTarget && !Borrowable(current))))
+                {
+                    Log($"the game put its own left-hand target ({current.name}): the hand is the game's now");
+                    lostHand = true;
+                    return true;
+                }
             }
             if (rig.FingersTakenByOther) { lostHand = true; return true; }
             if (target == null || !target.Alive || controller == null || plan == null || plan.Anchor == null) return true;
@@ -1096,6 +1113,7 @@ namespace ScopeHandjob
                 gunTookHand = true;
                 return true;
             }
+            if (FiringOnRing()) return true; // firing: the hand goes back to the handguard (Hardcore Mode or not)
             return p.IsSprintEnabled;
         }
 
