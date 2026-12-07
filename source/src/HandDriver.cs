@@ -282,6 +282,7 @@ namespace ScopeHandjob
         private static float FilterZoomCore(ScopeZoomHandler handler, float raw)
         {
             DropStale();
+            if (!Mathf.Approximately(raw, 0f) && StrayModifierHeld(handler)) return 0f; // Alt + wheel etc.: not a zoom
 
             // Stance Overhaul Short Stock (not aiming): lower the gun first, the input waits for that.
             if (replayHandler == handler && phase == Phase.Idle && !Mathf.Approximately(replayZoom, 0f))
