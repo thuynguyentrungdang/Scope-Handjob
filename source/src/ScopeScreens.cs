@@ -19,8 +19,21 @@ namespace ScopeHandjob
     /// </summary>
     internal static class ScopeScreens
     {
-        private static readonly AccessTools.FieldRef<ProceduralWeaponAnimation, List<ProceduralWeaponAnimation.SightNBone>> Optics =
-            AccessTools.FieldRefAccess<ProceduralWeaponAnimation, List<ProceduralWeaponAnimation.SightNBone>>("_optics");
+        // Null when a game update renamed the field: the screens stay vanilla, the rest of the mod still installs.
+        private static readonly AccessTools.FieldRef<ProceduralWeaponAnimation, List<ProceduralWeaponAnimation.SightNBone>> Optics = FindOptics();
+
+        private static AccessTools.FieldRef<ProceduralWeaponAnimation, List<ProceduralWeaponAnimation.SightNBone>> FindOptics()
+        {
+            try
+            {
+                return AccessTools.FieldRefAccess<ProceduralWeaponAnimation, List<ProceduralWeaponAnimation.SightNBone>>("_optics");
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning(Plugin.LogTag + " ProceduralWeaponAnimation._optics not found, scope screens stay vanilla: " + error.Message);
+                return null;
+            }
+        }
 
         private static OpticSight shown; // the screen we switched on (the game's own pass switches it off again)
         private static bool broken;
@@ -75,6 +88,7 @@ namespace ScopeHandjob
         {
             var refresh = AccessTools.Method(typeof(ProceduralWeaponAnimation), "method_1");
             gamePass = refresh;
+            if (Optics == null) return; // field missing (logged above)
             if (refresh == null)
             {
                 Plugin.Log.LogWarning(Plugin.LogTag + " ProceduralWeaponAnimation.method_1 not found, scope screens stay vanilla");

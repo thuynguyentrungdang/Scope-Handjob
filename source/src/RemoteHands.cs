@@ -37,9 +37,18 @@ namespace ScopeHandjob
                 Player p = HandsOwner(fc);
                 if (p == null || p.IsYourPlayer) return true;
                 DropStale();
-                if (phase != Phase.Idle) return true; // busy (your hand or another one): the change goes through at once, no hand
+                if (phase != Phase.Idle)
+                {
+                    Log("other player: mode change, no hand: hand busy (" + (remote ? "another player's" : "yours") + ", " + phase + ")");
+                    return true; // busy (your hand or another one): the change goes through at once, no hand
+                }
                 EFT.Firearms firearms = FirearmsOf(fc);
-                if (firearms == null || !CanStart(p, fc)) return true;
+                string why = null;
+                if (firearms == null || !Alive(p) || !HandFree(p, fc, out why))
+                {
+                    Log("other player: mode change, no hand: " + (firearms == null ? "no firearms" : !Alive(p) ? "not alive" : why));
+                    return true;
+                }
 
                 // Unchanged states: that player's wheel zoom. The hand goes to the knob, nothing is switched.
                 if (!ChangesAnything(fc, states)) return !BeginRemoteKnob(p, fc, firearms, states);
@@ -47,9 +56,22 @@ namespace ScopeHandjob
                 foreach (ScopeState state in states)
                 {
                     SightModVisualControllers vc = ScopeTargets.ForSight(firearms, state.Id);
-                    if (vc == null || vc.SightMod == null || !HandForMode(vc, state)) continue;
+                    if (vc == null || vc.SightMod == null)
+                    {
+                        Log("other player: mode change, no hand: sight " + state.Id + " not found on their gun");
+                        continue;
+                    }
+                    if (!HandForMode(vc, state))
+                    {
+                        Log("other player: mode change on " + vc.name + ", no hand: nothing to show (no zoom change, no saved pose)");
+                        continue;
+                    }
                     ScopeTarget t = ScopeTargets.ForMode(vc);
-                    if (t == null || !Begin(p, fc, t)) return true;
+                    if (t == null || !Begin(p, fc, t))
+                    {
+                        Log("other player: mode change on " + vc.name + ", no hand: " + (t == null ? "no part to reach" : "hand could not start on " + t.Kind + " " + t.Name + " (no pose / no rig / fingers taken)"));
+                        return true;
+                    }
                     pendingStates = waitForHand ? (ScopeState[])states.Clone() : null;
                     modeDone = !waitForHand;
                     Log($"other player: mode change on {vc.name}: {t.Kind} {t.Name}, hand reaching");

@@ -282,7 +282,9 @@ namespace ScopeHandjob
         private static float FilterZoomCore(ScopeZoomHandler handler, float raw)
         {
             DropStale();
-            PreemptRemote();
+            // Only a real zoom input takes the hand over: this runs every frame while you aim a variable scope, and an idle
+            // frame must not cut another player's hand short.
+            if (!Mathf.Approximately(raw, 0f)) PreemptRemote();
             if (!Mathf.Approximately(raw, 0f) && StrayModifierHeld(handler)) return 0f; // Alt + wheel etc.: not a zoom
 
             // Stance Overhaul Short Stock (not aiming): lower the gun first, the input waits for that.
